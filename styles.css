@@ -1,0 +1,105 @@
+/* XU Mermaid Lazy Render — 所有 class 加前缀 mlr- */
+
+/* 占位符容器：未渲染状态 */
+.mlr-placeholder {
+  border: 1px dashed var(--background-modifier-border);
+  border-radius: var(--radius-s, 6px);
+  padding: 16px;
+  background: var(--background-secondary);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 64px;
+  transition: border-color 0.2s, background 0.2s;
+  cursor: pointer;
+}
+
+.mlr-placeholder:hover {
+  border-color: var(--interactive-accent);
+  background: var(--background-secondary-alt);
+}
+
+/* 图表类型标签 */
+.mlr-type {
+  font-size: 12px;
+  color: var(--text-muted);
+  font-family: var(--font-monospace);
+  opacity: 0.8;
+}
+
+/* 渲染按钮 */
+.mlr-render-btn {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+  border: none;
+  border-radius: var(--radius-s, 6px);
+  padding: 6px 14px;
+  font-size: 13px;
+  cursor: pointer;
+  transition: opacity 0.2s;
+}
+
+.mlr-render-btn:hover {
+  opacity: 0.85;
+}
+
+/* 渲染中状态 */
+.mlr-rendering {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 64px;
+}
+
+.mlr-loading {
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+/* 渲染中加载动画（三个跳动小点） */
+.mlr-loading::after {
+  content: '';
+  display: inline-block;
+  width: 1em;
+  text-align: left;
+  animation: mlr-dots 1.4s steps(4, end) infinite;
+}
+
+@keyframes mlr-dots {
+  0%   { content: ''; }
+  25%  { content: '.'; }
+  50%  { content: '..'; }
+  75%  { content: '...'; }
+  100% { content: ''; }
+}
+
+/* 错误状态 */
+.mlr-error {
+  border: 1px solid var(--background-modifier-error);
+  border-radius: var(--radius-s, 6px);
+  padding: 12px;
+  background: var(--background-modifier-error-hover);
+  color: var(--text-error);
+  font-size: 13px;
+  text-align: center;
+}
+
+/* 已渲染容器：让 mermaid svg 自适应宽度 */
+.mlr-rendered svg {
+  max-width: 100%;
+  height: auto;
+}
+
+/* 设置面板提示文本 */
+.mlr-hint {
+  color: var(--text-muted);
+  font-size: 13px;
+  margin-bottom: 12px;
+  line-height: 1.6;
+}
+
+.mlr-divider {
+  margin: 16px 0;
+}

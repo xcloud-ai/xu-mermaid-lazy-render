@@ -1,0 +1,9 @@
+{
+  "id": "mermaid-lazy-render",
+  "name": "XU Mermaid Lazy Render",
+  "version": "1.0.0",
+  "minAppVersion": "1.4.0",
+  "description": "流程图懒加载：视口外的 Mermaid 流程图延迟渲染，打开含大量图表的笔记不再卡顿.",
+  "author": "旭说",
+  "isDesktopOnly": false
+}
