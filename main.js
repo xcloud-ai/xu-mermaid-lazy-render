@@ -5,7 +5,7 @@ const obsidianApi = require('obsidian');
 const { Plugin, Notice, Setting, PluginSettingTab } = obsidianApi;
 
 const PLUGIN_ID = 'mermaid-lazy-render';
-const REPO_URL = 'https://github.com/xcloud-ai/mermaid-lazy-render';
+const REPO_URL = 'https://github.com/xcloud-ai/xu-mermaid-lazy-render';
 
 // ================================================================
 //  i18n (Bilingual support)  中英双语

@@ -39,7 +39,7 @@ XU Mermaid Lazy Render is an Obsidian plugin that defers rendering of off-screen
 
 ### 方式二：手动安装
 
-1. 从 [最新 Release](https://github.com/xcloud-ai/mermaid-lazy-render/releases) 下载 `main.js`、`manifest.json`、`styles.css` 三个文件
+1. 从 [最新 Release](https://github.com/xcloud-ai/xu-mermaid-lazy-render/releases) 下载 `main.js`、`manifest.json`、`styles.css` 三个文件
 2. 在 vault 中创建目录 `.obsidian/plugins/mermaid-lazy-render/`
 3. 将三个文件放入该目录
 4. 打开 Obsidian 设置 → 社区插件，找到 XU Mermaid Lazy Render 并开启
@@ -52,7 +52,7 @@ XU Mermaid Lazy Render is an Obsidian plugin that defers rendering of off-screen
 3. Click "Install", then "Enable"
 
 **Manual Installation:**
-1. Download `main.js`, `manifest.json`, `styles.css` from the [latest release](https://github.com/xcloud-ai/mermaid-lazy-render/releases)
+1. Download `main.js`, `manifest.json`, `styles.css` from the [latest release](https://github.com/xcloud-ai/xu-mermaid-lazy-render/releases)
 2. Put them in `<vault>/.obsidian/plugins/mermaid-lazy-render/`
 3. Enable in Settings → Community Plugins
 
