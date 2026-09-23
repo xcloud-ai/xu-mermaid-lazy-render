@@ -2,7 +2,7 @@
 'use strict';
 
 const obsidianApi = require('obsidian');
-const { Plugin, Notice, Setting, PluginSettingTab } = obsidianApi;
+const { Plugin, Notice, Setting, PluginSettingTab, setIcon } = obsidianApi;
 
 const PLUGIN_ID = 'mermaid-lazy-render';
 const REPO_URL = 'https://github.com/xcloud-ai/xu-mermaid-lazy-render';
@@ -48,6 +48,11 @@ const I18N = {
     notice_rendered_all: '已渲染当前笔记中所有流程图',
     notice_no_mermaid: '当前笔记没有未渲染的流程图',
     notice_mermaid_missing: '未检测到 window.mermaid，懒加载未生效',
+    lb_zoom_out: '缩小',
+    lb_zoom_in: '放大',
+    lb_fit: '适应屏幕',
+    lb_close: '关闭 (Esc)',
+    lb_open_tip: '点击看大图',
   },
   en: {
     cmd_render_all: 'Render all diagrams in current note',
@@ -86,6 +91,11 @@ const I18N = {
     notice_rendered_all: 'Rendered all diagrams in current note',
     notice_no_mermaid: 'No unrendered diagrams in current note',
     notice_mermaid_missing: 'window.mermaid not found, lazy loading inactive',
+    lb_zoom_out: 'Zoom out',
+    lb_zoom_in: 'Zoom in',
+    lb_fit: 'Fit to screen',
+    lb_close: 'Close (Esc)',
+    lb_open_tip: 'Click to view large',
   },
 };
 
@@ -153,9 +163,19 @@ class MermaidLazyRender extends Plugin {
     this._originalRender = null;
     this._pendingRenders = new Map(); // id -> { source, timestamp }
     this._activeIos = new Set(); // IntersectionObservers for cleanup
+    this._lightbox = null;
 
     this.patchMermaid();
     this.startMutationObserver();
+
+    // 点击已渲染流程图 → 全屏灯箱看大图
+    this.registerDomEvent(document, 'click', (ev) => {
+      if (!this.settings.enabled || !ev.target || !ev.target.closest) return;
+      const box = ev.target.closest('.mlr-rendered');
+      if (!box) return;
+      const svg = box.querySelector('svg');
+      if (svg) this.openLightbox(svg);
+    });
 
     this.addCommand({
       id: 'render-all',
@@ -194,6 +214,7 @@ class MermaidLazyRender extends Plugin {
     for (const io of this._activeIos) { try { io.disconnect(); } catch {} }
     this._activeIos.clear();
     this._pendingRenders.clear();
+    this.closeLightbox();
   }
 
   // ================================================================
@@ -325,6 +346,13 @@ class MermaidLazyRender extends Plugin {
       const svg = result && result.svg;
       container.classList.remove('mlr-rendering');
       container.innerHTML = sanitizeSvg(svg);
+      // 悬停放大入口（点击事件由 document 委托统一打开灯箱）
+      const zoomBtn = document.createElement('button');
+      zoomBtn.className = 'mlr-zoom-btn clickable-icon';
+      zoomBtn.setAttribute('aria-label', this.t('lb_open_tip'));
+      zoomBtn.title = this.t('lb_open_tip');
+      setIcon(zoomBtn, 'maximize');
+      container.appendChild(zoomBtn);
       // 存储源码供主题切换重渲染
       container.setAttribute('data-mlr-source', this.encodeSource(source));
       this._pendingRenders.delete(id);
@@ -415,6 +443,154 @@ class MermaidLazyRender extends Plugin {
       }
     });
     if (count === 0) new Notice(this.t('notice_no_mermaid'), 2500);
+  }
+
+  // ================================================================
+  //  大图灯箱：全屏 + 拖动平移 + 滚轮缩放
+  // ================================================================
+  openLightbox(sourceSvg) {
+    this.closeLightbox();
+    const overlay = document.createElement('div');
+    overlay.className = 'mlr-lightbox';
+    const stage = overlay.createDiv({ cls: 'mlr-lightbox-stage' });
+    const content = stage.createDiv({ cls: 'mlr-lightbox-content' });
+
+    // 克隆 SVG，按 viewBox 还原原始矢量尺寸（放大不糊）
+    const svg = sourceSvg.cloneNode(true);
+    let vbW = sourceSvg.clientWidth || 900;
+    let vbH = sourceSvg.clientHeight || 600;
+    const vb = svg.getAttribute('viewBox');
+    if (vb) {
+      const p = vb.trim().split(/[\s,]+/).map(Number);
+      if (p.length === 4 && p[2] > 0 && p[3] > 0) { vbW = p[2]; vbH = p[3]; }
+    }
+    svg.removeAttribute('width');
+    svg.removeAttribute('height');
+    svg.style.width = vbW + 'px';
+    svg.style.height = vbH + 'px';
+    svg.style.maxWidth = 'none';
+    content.appendChild(svg);
+    document.body.appendChild(overlay);
+    // 先让灯箱进入显示状态，后续 clientWidth 才能测到真实尺寸
+    overlay.classList.add('is-open');
+
+    let scale = 1;
+    let tx = 0;
+    let ty = 0;
+    let fitted = true;
+    let pctEl = null;
+
+    const apply = () => {
+      content.style.transform = 'translate(' + tx + 'px, ' + ty + 'px) scale(' + scale + ')';
+      pctEl.setText(Math.round(scale * 100) + '%');
+    };
+    const fit = () => {
+      const sw = stage.clientWidth;
+      const sh = stage.clientHeight;
+      scale = Math.min(sw / vbW, sh / vbH, 1);
+      tx = (sw - vbW * scale) / 2;
+      ty = (sh - vbH * scale) / 2;
+      fitted = true;
+      apply();
+    };
+    const actual = () => {
+      scale = 1;
+      tx = (stage.clientWidth - vbW) / 2;
+      ty = (stage.clientHeight - vbH) / 2;
+      fitted = false;
+      apply();
+    };
+    const zoomBy = (factor, cx, cy) => {
+      const next = Math.min(10, Math.max(0.05, scale * factor));
+      if (cx === undefined) { cx = stage.clientWidth / 2; cy = stage.clientHeight / 2; }
+      tx = cx - (cx - tx) * (next / scale);
+      ty = cy - (cy - ty) * (next / scale);
+      scale = next;
+      fitted = false;
+      apply();
+    };
+
+    const close = () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('resize', onResize);
+      overlay.remove();
+      if (this._lightbox === overlay) this._lightbox = null;
+    };
+
+    // 工具条
+    const bar = overlay.createDiv({ cls: 'mlr-lightbox-bar' });
+    const mkBtn = (icon, label, onClick) => {
+      const b = bar.createEl('button', {
+        cls: 'mlr-lightbox-btn clickable-icon',
+        attr: { 'aria-label': label, title: label },
+      });
+      setIcon(b, icon);
+      b.addEventListener('click', onClick);
+      return b;
+    };
+    mkBtn('zoom-out', this.t('lb_zoom_out'), () => zoomBy(0.8));
+    pctEl = bar.createSpan({ cls: 'mlr-lightbox-pct', text: '100%' });
+    mkBtn('zoom-in', this.t('lb_zoom_in'), () => zoomBy(1.25));
+    mkBtn('maximize', this.t('lb_fit'), fit);
+    mkBtn('x', this.t('lb_close'), close);
+
+    const onKey = (e) => { if (e.key === 'Escape') close(); };
+    const onResize = () => fit();
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('resize', onResize);
+    this._lightbox = overlay;
+
+    // 滚轮 / 触控板双指：以光标为中心缩放
+    stage.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      const r = stage.getBoundingClientRect();
+      zoomBy(Math.exp(-e.deltaY * 0.0015), e.clientX - r.left, e.clientY - r.top);
+    }, { passive: false });
+
+    // 拖动平移
+    let downX = 0;
+    let downY = 0;
+    let startTx = 0;
+    let startTy = 0;
+    let moved = false;
+    stage.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      stage.setPointerCapture(e.pointerId);
+      downX = e.clientX;
+      downY = e.clientY;
+      startTx = tx;
+      startTy = ty;
+      moved = false;
+      stage.classList.add('is-dragging');
+      const onMove = (ev) => {
+        const dx = ev.clientX - downX;
+        const dy = ev.clientY - downY;
+        if (Math.abs(dx) > 3 || Math.abs(dy) > 3) moved = true;
+        tx = startTx + dx;
+        ty = startTy + dy;
+        apply();
+      };
+      const onUp = () => {
+        stage.removeEventListener('pointermove', onMove);
+        stage.classList.remove('is-dragging');
+      };
+      stage.addEventListener('pointermove', onMove);
+      stage.addEventListener('pointerup', onUp, { once: true });
+    });
+
+    // 双击：适应屏幕 <-> 原始尺寸
+    stage.addEventListener('dblclick', () => { if (fitted) actual(); else fit(); });
+    // 单击空白处关闭（拖动产生的 click 不算）
+    stage.addEventListener('click', (e) => { if (!moved && e.target === stage) close(); });
+
+    fit();
+  }
+
+  closeLightbox() {
+    if (this._lightbox) {
+      this._lightbox.remove();
+      this._lightbox = null;
+    }
   }
 
   async loadSettings() {

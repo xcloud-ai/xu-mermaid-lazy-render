@@ -103,3 +103,92 @@
 .mlr-divider {
   margin: 16px 0;
 }
+
+/* ================================================================
+   已渲染图：悬停放大入口
+   ================================================================ */
+.mlr-rendered {
+  position: relative;
+  cursor: zoom-in;
+}
+
+.mlr-rendered .mlr-zoom-btn {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  opacity: 0;
+  transition: opacity 120ms ease;
+  background: var(--background-secondary);
+}
+
+.mlr-rendered:hover .mlr-zoom-btn,
+.mlr-rendered .mlr-zoom-btn:focus-visible {
+  opacity: 1;
+}
+
+/* ================================================================
+   大图灯箱
+   ================================================================ */
+.mlr-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  background: rgba(0, 0, 0, 0.72);
+  display: none;
+}
+
+.mlr-lightbox.is-open {
+  display: block;
+}
+
+.mlr-lightbox-stage {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  cursor: grab;
+  touch-action: none;
+}
+
+.mlr-lightbox-stage.is-dragging {
+  cursor: grabbing;
+}
+
+.mlr-lightbox-content {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+
+.mlr-lightbox-content svg {
+  display: block;
+  max-width: none;
+  background: var(--background-primary);
+  border-radius: var(--radius-s, 6px);
+  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.45);
+}
+
+.mlr-lightbox-bar {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 6px;
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m, 8px);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3);
+  z-index: 2;
+}
+
+.mlr-lightbox-pct {
+  min-width: 52px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-muted);
+  user-select: none;
+}

@@ -17,6 +17,7 @@ XU Mermaid Lazy Render is an Obsidian plugin that defers rendering of off-screen
 - **占位符显示图表类型**：一眼看出是 flowchart 还是 sequenceDiagram。
 - **主题切换自动重渲染**：明暗主题切换后，已显示的流程图自动重绘适配新主题。
 - **一键全渲染**：命令面板提供「渲染当前笔记所有流程图」「渲染视口内流程图」。
+- **点击看大图**：正文中的流程图默认适配页宽保持版面整齐；点击流程图弹出全屏灯箱，可拖动平移、滚轮缩放、双击在「适应屏幕 / 原始尺寸」间切换，`Esc` 退出，超大图表也能看清。
 - **零侵入**：不修改笔记内容，关闭插件即恢复原生渲染；内置 SVG 消毒防 XSS。
 
 ### Features
@@ -27,6 +28,7 @@ XU Mermaid Lazy Render is an Obsidian plugin that defers rendering of off-screen
 - **Diagram type on placeholder**: Quickly tell flowchart from sequenceDiagram at a glance.
 - **Auto re-render on theme change**: Visible diagrams redraw when switching light/dark theme.
 - **Render-all commands**: "Render all diagrams in current note" and "Render diagrams in viewport" via command palette.
+- **Click to enlarge**: Diagrams fit page width inline to keep the layout tidy; click any rendered diagram to open a fullscreen lightbox with drag-to-pan, wheel-to-zoom, double-click to toggle fit/actual-size, and `Esc` to close — even oversized diagrams stay readable.
 - **Non-invasive**: Never modifies your notes; built-in SVG sanitization for XSS protection.
 
 ## 安装
@@ -62,6 +64,7 @@ XU Mermaid Lazy Render is an Obsidian plugin that defers rendering of off-screen
 2. 视口外的流程图显示为占位符，滚动到附近自动渲染（自动模式）或点击渲染（手动模式）。
 3. 按 `Ctrl+P` 可使用「渲染当前笔记所有流程图」「渲染当前视口内的流程图」命令。
 4. 在设置面板可调整触发方式、预渲染边距等参数。
+5. **点击已渲染的流程图**可全屏查看：鼠标拖动平移，滚轮/双指缩放，双击切换「适应屏幕 / 原始尺寸」，`Esc` 或点击空白处关闭。
 
 > [!NOTE]
 > Obsidian 1.13+ 中 Mermaid 默认关闭，需先在 设置 → 编辑器 中开启 Mermaid，否则占位符会提示「Mermaid 未启用」。
@@ -72,6 +75,7 @@ XU Mermaid Lazy Render is an Obsidian plugin that defers rendering of off-screen
 2. Off-screen diagrams show as placeholders and render automatically when scrolled near (auto mode) or on click (manual mode).
 3. Press `Ctrl+P` for "Render all diagrams in current note" or "Render diagrams in current viewport".
 4. Adjust trigger mode, pre-render margin, etc. in the settings panel.
+5. **Click any rendered diagram** for fullscreen viewing: drag to pan, wheel/pinch to zoom, double-click to toggle fit/actual-size, press `Esc` or click the backdrop to close.
 
 ## 设置说明
 
