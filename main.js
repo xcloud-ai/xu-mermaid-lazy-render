@@ -1,4 +1,4 @@
-/* XU Mermaid Lazy Render 1.2.1 — 阅读视图 Mermaid 懒加载（Obsidian 1.15+） */
+/* XU Mermaid Lazy Render 1.2.2 — 阅读视图 Mermaid 懒加载（Obsidian 1.15+） */
 'use strict';
 
 const obsidianApi = require('obsidian');

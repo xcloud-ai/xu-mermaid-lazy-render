@@ -96,7 +96,7 @@ XU Mermaid Lazy Render is an Obsidian plugin that defers rendering of off-screen
 
 ## 技术说明
 
-> 本版本为 **1.2.1**，最低要求 **Obsidian 1.15.0**。
+> 本版本为 **1.2.2**，最低要求 **Obsidian 1.15.0**。
 
 ### 为什么 1.2.0 必须改实现
 
@@ -119,6 +119,12 @@ Obsidian 1.15 把内置 Mermaid 渲染器从 mermaid.js 换成了新的 `pele` �
 - **实时预览（Live Preview / 编辑视图）不参与懒加载**：1.15 下 `registerMarkdownCodeBlockProcessor` 对 Mermaid 不再生效，插件不硬改实时预览，保持 Obsidian 原生渲染。实时预览中的流程图仍可点击打开灯箱。
 - **1.15 的 pele 解析器比旧 mermaid.js 更严格**：例如节点标签内包含英文双引号（`A[文字<br/>"引号"]`）会解析失败，这与 1.15 原生渲染结果一致；插件会显示错误提示而不是留白。
 - 与其他修改 Mermaid 的插件（如 Mermaid Next、Beauty Diagram）可能冲突，建议二选一。
+
+## 更新记录
+
+- **1.2.2**：修复渲染失败提示在部分主题下「红底红字」看不清的问题——错误块改用中性背景，仅错误文案使用错误色，详情使用次要文字色；错误块整体可点击重试。
+- **1.2.1**：设置面板标题显示当前版本号（取自 `manifest.json`）。
+- **1.2.0**：适配 Obsidian 1.15 的 `pele` 渲染引擎，重写阅读视图懒加载；删除 `window.mermaid.render` 补丁与轮询重试。
 
 ## 致谢 / Credits
 
