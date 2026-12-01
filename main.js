@@ -1,11 +1,16 @@
-/* XU Mermaid Lazy Render — 流程图懒加载：接管 window.mermaid.render，阅读模式与实时预览双模式生效. */
+/* XU Mermaid Lazy Render 1.2.1 — 阅读视图 Mermaid 懒加载（Obsidian 1.15+） */
 'use strict';
 
 const obsidianApi = require('obsidian');
-const { Plugin, Notice, Setting, PluginSettingTab, setIcon } = obsidianApi;
+const { Plugin, Notice, Setting, PluginSettingTab, setIcon, MarkdownRenderChild } = obsidianApi;
 
 const PLUGIN_ID = 'mermaid-lazy-render';
 const REPO_URL = 'https://github.com/xcloud-ai/xu-mermaid-lazy-render';
+
+// 必须小于 Obsidian 内置 mermaid post processor 的 sortOrder（默认 0），
+// 才能在其之前把 code.language-mermaid 换成占位块。
+const POSTPROCESSOR_PRIORITY = -100;
+const DEFAULT_ROOT_MARGIN = '200px';
 
 // ================================================================
 //  i18n (Bilingual support)  中英双语
@@ -18,9 +23,9 @@ const I18N = {
     ph_rendering: '正在渲染…',
     ph_auto: '滚动到此处自动渲染',
     ph_error: '渲染失败，点击重试',
-    ph_mermaid_missing: 'Mermaid 未启用，请在 Obsidian 设置 → 编辑器 中开启 Mermaid',
+    ph_engine_missing: '未找到 Mermaid 渲染引擎（需 Obsidian 1.15 及以上）',
     setting_title: 'XU Mermaid Lazy Render（流程图懒加载）',
-    setting_header_desc: '接管 Mermaid 渲染，视口外的流程图延迟渲染，打开含大量图表的笔记不再卡顿。阅读模式与实时预览均生效。',
+    setting_header_desc: '在阅读视图中接管 Mermaid 渲染，视口外的流程图延迟渲染。实时预览由 Obsidian 原生渲染，本插件不干预。',
     setting_language: '界面语言',
     setting_language_desc: '选择设置面板的显示语言',
     lang_zh: '中文',
@@ -47,7 +52,6 @@ const I18N = {
     notice_reset: '设置已恢复为默认值',
     notice_rendered_all: '已渲染当前笔记中所有流程图',
     notice_no_mermaid: '当前笔记没有未渲染的流程图',
-    notice_mermaid_missing: '未检测到 window.mermaid，懒加载未生效',
     lb_zoom_out: '缩小',
     lb_zoom_in: '放大',
     lb_fit: '适应屏幕',
@@ -61,9 +65,9 @@ const I18N = {
     ph_rendering: 'Rendering\u2026',
     ph_auto: 'Scroll here to auto-render',
     ph_error: 'Render failed, click to retry',
-    ph_mermaid_missing: 'Mermaid is disabled. Enable it in Settings \u2192 Editor.',
+    ph_engine_missing: 'Mermaid renderer unavailable (requires Obsidian 1.15+)',
     setting_title: 'XU Mermaid Lazy Render',
-    setting_header_desc: 'Intercepts Mermaid rendering so off-screen diagrams load on demand. Works in both Reading view and Live Preview.',
+    setting_header_desc: 'Takes over Mermaid rendering in Reading view so off-screen diagrams load on demand. Live Preview keeps native rendering and is not affected.',
     setting_language: 'UI Language',
     setting_language_desc: 'Select the display language for settings panel',
     lang_zh: '\u4e2d\u6587',
@@ -90,7 +94,6 @@ const I18N = {
     notice_reset: 'Settings reset to defaults',
     notice_rendered_all: 'Rendered all diagrams in current note',
     notice_no_mermaid: 'No unrendered diagrams in current note',
-    notice_mermaid_missing: 'window.mermaid not found, lazy loading inactive',
     lb_zoom_out: 'Zoom out',
     lb_zoom_in: 'Zoom in',
     lb_fit: 'Fit to screen',
@@ -103,7 +106,7 @@ const DEFAULT_SETTINGS = {
   language: 'zh',
   enabled: true,
   trigger: 'auto',
-  rootMargin: '200px',
+  rootMargin: DEFAULT_ROOT_MARGIN,
   showType: true,
   rerenderOnThemeChange: true,
 };
@@ -111,6 +114,22 @@ const DEFAULT_SETTINGS = {
 // ================================================================
 //  工具函数
 // ================================================================
+
+function normalizeSettings(raw) {
+  const s = Object.assign({}, DEFAULT_SETTINGS);
+  if (!raw || typeof raw !== 'object') return s;
+  if (raw.language === 'zh' || raw.language === 'en') s.language = raw.language;
+  if (typeof raw.enabled === 'boolean') s.enabled = raw.enabled;
+  if (raw.trigger === 'auto' || raw.trigger === 'click') s.trigger = raw.trigger;
+  if (typeof raw.rootMargin === 'string' && raw.rootMargin.trim()) {
+    s.rootMargin = raw.rootMargin.trim();
+  }
+  if (typeof raw.showType === 'boolean') s.showType = raw.showType;
+  if (typeof raw.rerenderOnThemeChange === 'boolean') {
+    s.rerenderOnThemeChange = raw.rerenderOnThemeChange;
+  }
+  return s;
+}
 
 function detectDiagramType(source) {
   const lines = String(source || '').split('\n');
@@ -134,10 +153,149 @@ function sanitizeSvg(svg) {
     .replace(/javascript:/gi, '');
 }
 
+function encodeSource(source) {
+  try { return btoa(unescape(encodeURIComponent(source))); } catch { return ''; }
+}
+
+function decodeSource(b64) {
+  try { return decodeURIComponent(escape(atob(b64))); } catch { return ''; }
+}
+
 let _idCounter = 0;
 function nextRenderId() {
   _idCounter = (_idCounter + 1) % 1e9;
   return 'mlr-' + Date.now().toString(36) + '-' + _idCounter;
+}
+
+// ================================================================
+//  单个流程图块（占位 / 渲染 / 生命周期）
+// ================================================================
+class MermaidLazyBlock extends MarkdownRenderChild {
+  constructor(containerEl, plugin, id, source) {
+    super(containerEl);
+    this.plugin = plugin;
+    this.id = id;
+    this.source = source;
+    this.state = 'idle'; // idle | rendering | done | error | closed
+    this.box = null;
+    this._active = true;
+
+    containerEl.classList.add('mlr-block');
+    containerEl.setAttribute('data-mlr-id', id);
+    containerEl.setAttribute('data-mlr-source', encodeSource(source));
+  }
+
+  onload() {
+    this.plugin.registerBlock(this);
+    this.mountPlaceholder();
+    this.plugin.observeBlock(this);
+  }
+
+  onunload() {
+    this._active = false;
+    this.state = 'closed';
+    this.plugin.unobserveBlock(this);
+    this.plugin.unregisterBlock(this);
+    this.source = '';
+  }
+
+  mountPlaceholder() {
+    const el = this.containerEl;
+    el.empty();
+    const box = el.createDiv({ cls: 'mlr-placeholder' });
+    this.box = box;
+
+    if (this.plugin.settings.showType) {
+      box.createDiv({ cls: 'mlr-type', text: 'Mermaid \u00b7 ' + detectDiagramType(this.source) });
+    }
+
+    const btn = box.createEl('button', { cls: 'mlr-render-btn' });
+    btn.type = 'button';
+    btn.textContent = this.plugin.settings.trigger === 'click'
+      ? this.plugin.t('ph_render')
+      : this.plugin.t('ph_auto');
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (this._active) this.render();
+    });
+
+    // 占位块整体可点：自动模式下也允许手动提前渲染
+    box.addEventListener('click', () => {
+      if (!this._active) return;
+      if (this.state === 'idle' || this.state === 'error') this.render();
+    });
+  }
+
+  updateLabel() {
+    if (!this.box || this.state !== 'idle') return;
+    const btn = this.box.querySelector('.mlr-render-btn');
+    if (!btn) return;
+    btn.textContent = this.plugin.settings.trigger === 'click'
+      ? this.plugin.t('ph_render')
+      : this.plugin.t('ph_auto');
+  }
+
+  async render(force) {
+    if (!this._active) return;
+    if (this.state === 'rendering') return;
+    if (this.state === 'done' && !force) return;
+    if (!this.plugin.settings.enabled && !force) return;
+
+    this.state = 'rendering';
+    this.plugin.unobserveBlock(this);
+
+    const box = this.box;
+    if (!box) {
+      this.state = 'error';
+      return;
+    }
+
+    box.empty();
+    box.classList.remove('mlr-error', 'mlr-rendered', 'mermaid');
+    box.classList.add('mlr-rendering');
+    box.createDiv({ cls: 'mlr-loading', text: this.plugin.t('ph_rendering') });
+
+    try {
+      const svg = await this.plugin.renderSvg(this.source);
+      if (!svg) throw new Error(this.plugin.t('ph_engine_missing'));
+      if (!this._active) return;
+
+      box.empty();
+      box.classList.remove('mlr-rendering', 'mlr-placeholder');
+      box.classList.add('mlr-rendered', 'mermaid');
+      box.innerHTML = sanitizeSvg(svg);
+
+      const zoomBtn = box.createEl('button', { cls: 'mlr-zoom-btn clickable-icon' });
+      zoomBtn.type = 'button';
+      zoomBtn.setAttribute('aria-label', this.plugin.t('lb_open_tip'));
+      zoomBtn.title = this.plugin.t('lb_open_tip');
+      setIcon(zoomBtn, 'maximize');
+      zoomBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const svgEl = box.querySelector('svg');
+        if (svgEl) this.plugin.openLightbox(svgEl);
+      });
+
+      box.setAttribute('data-mlr-source', encodeSource(this.source));
+      this.state = 'done';
+    } catch (err) {
+      console.error('[' + PLUGIN_ID + '] render error:', err);
+      if (!this._active) return;
+      box.empty();
+      box.classList.remove('mlr-rendering');
+      box.classList.add('mlr-error');
+      box.createDiv({ cls: 'mlr-error-msg', text: this.plugin.t('ph_error') });
+      const detail = err && err.message ? String(err.message) : '';
+      if (detail) box.createDiv({ cls: 'mlr-error-detail', text: detail });
+      this.state = 'error';
+    }
+  }
+
+  rerender() {
+    if (this.state === 'done') this.render(true);
+  }
 }
 
 // ================================================================
@@ -160,22 +318,22 @@ class MermaidLazyRender extends Plugin {
     await this.loadSettings();
     this.addSettingTab(new MermaidLazyRenderSettingTab(this.app, this));
 
-    this._originalRender = null;
-    this._pendingRenders = new Map(); // id -> { source, timestamp }
-    this._activeIos = new Set(); // IntersectionObservers for cleanup
+    this._blocks = new Map(); // id -> block
+    this._blockByEl = new Map(); // containerEl -> block
+    this._autoTargets = new Map(); // containerEl -> block（共享一个 IntersectionObserver）
+    this._autoObserver = null;
+    this._themeObserver = null;
     this._lightbox = null;
+    this._lightboxClose = null;
+    this._mermaidPromise = null;
 
-    this.patchMermaid();
-    this.startMutationObserver();
+    // 抢在 Obsidian 内置 mermaid post processor 之前接管 code.language-mermaid
+    this.registerMarkdownPostProcessor((el, ctx) => this.processSection(el, ctx), POSTPROCESSOR_PRIORITY);
 
-    // 点击已渲染流程图 → 全屏灯箱看大图
-    this.registerDomEvent(document, 'click', (ev) => {
-      if (!this.settings.enabled || !ev.target || !ev.target.closest) return;
-      const box = ev.target.closest('.mlr-rendered');
-      if (!box) return;
-      const svg = box.querySelector('svg');
-      if (svg) this.openLightbox(svg);
-    });
+    this.initAutoObserver();
+
+    // 点击已渲染流程图（本插件渲染的 .mlr-rendered 或原生 .mermaid）→ 灯箱
+    this.registerDomEvent(document, 'click', (ev) => this.onDocumentClick(ev));
 
     this.addCommand({
       id: 'render-all',
@@ -199,257 +357,325 @@ class MermaidLazyRender extends Plugin {
       },
     });
 
-    if (this.settings.rerenderOnThemeChange) {
-      this.registerThemeChangeListener();
-    }
+    this.registerThemeObserver();
   }
 
   onunload() {
-    // 恢复原始 mermaid.render
-    const w = typeof window !== 'undefined' ? window : globalThis;
-    if (this._originalRender && w.mermaid) {
-      w.mermaid.render = this._originalRender;
+    if (this._autoObserver) {
+      try { this._autoObserver.disconnect(); } catch {}
+      this._autoObserver = null;
     }
-    if (this._domObserver) { this._domObserver.disconnect(); this._domObserver = null; }
-    for (const io of this._activeIos) { try { io.disconnect(); } catch {} }
-    this._activeIos.clear();
-    this._pendingRenders.clear();
+    if (this._themeObserver) {
+      try { this._themeObserver.disconnect(); } catch {}
+      this._themeObserver = null;
+    }
+    this._autoTargets.clear();
+    for (const block of this._blocks.values()) {
+      try { block._active = false; } catch {}
+    }
+    this._blocks.clear();
+    this._blockByEl.clear();
+    this._mermaidPromise = null;
     this.closeLightbox();
   }
 
   // ================================================================
-  //  核心：接管 window.mermaid.render
+  //  阅读视图接管：先于内置 mermaid 处理器替换代码块
   // ================================================================
-  getMermaid() {
-    const w = typeof window !== 'undefined' ? window : globalThis;
-    return w && w.mermaid ? w.mermaid : null;
+  processSection(el, ctx) {
+    if (!this.settings.enabled) return;
+
+    // Obsidian 1.15 的 mermaid recycler 在 post processor 之前运行，会把
+    // code.language-mermaid 直接换成池里已渲染的 .mermaid。因此这里同时接管
+    // 两类节点：源码 code 块，以及已被 recycler 替换出来的原生 .mermaid。
+    const nodes = Array.from(el.querySelectorAll('code.language-mermaid, .mermaid'))
+      .filter((n) => !n.closest('.mlr-block'));
+    if (nodes.length === 0) return;
+
+    const sources = this.getSectionMermaidSources(el, ctx);
+    const canIndex = Array.isArray(sources) && sources.length === nodes.length;
+
+    let index = 0;
+    for (const node of nodes) {
+      const isCode = node.tagName === 'CODE';
+
+      let source;
+      if (isCode) source = node.textContent || '';
+      else if (canIndex) source = sources[index];
+      index++;
+
+      if (!source || !source.trim()) continue; // 空块交给原生处理
+      if (isCode && node.dataset.mlrTaken === '1') continue;
+
+      if (isCode) {
+        node.dataset.mlrTaken = '1';
+        node.classList.remove('language-mermaid');
+      }
+
+      const host = document.createElement('div');
+      host.className = 'mlr-block';
+
+      const target = isCode ? (node.closest('pre') || node) : node;
+      const parent = target.parentNode;
+      if (!parent) continue;
+      parent.replaceChild(host, target);
+
+      const block = new MermaidLazyBlock(host, this, nextRenderId(), source);
+      if (ctx && typeof ctx.addChild === 'function') ctx.addChild(block);
+      else block.load();
+    }
   }
 
-  patchMermaid() {
-    const mermaid = this.getMermaid();
-    if (!mermaid || typeof mermaid.render !== 'function') {
-      // Mermaid 未启用（Obsidian 1.13+ 默认关闭），延迟重试
-      setTimeout(() => this.patchMermaid(), 1000);
-      return;
-    }
-    if (this._originalRender) return; // 已 patch 过
+  /**
+   * 从当前 section 的原文里按顺序提取 ```mermaid 代码块。
+   * recycler 还原出来的 .mermaid 不携带源码，只能靠 section 原文配对。
+   */
+  getSectionMermaidSources(el, ctx) {
+    if (!ctx || typeof ctx.getSectionInfo !== 'function') return null;
+    let info;
+    try { info = ctx.getSectionInfo(el); } catch { return null; }
+    if (!info || typeof info.text !== 'string') return null;
 
-    this._originalRender = mermaid.render.bind(mermaid);
-    const self = this;
+    const lines = info.text.split('\n');
+    const start = Math.max(0, info.lineStart || 0);
+    const end = Math.min(lines.length - 1, info.lineEnd == null ? lines.length - 1 : info.lineEnd);
 
-    mermaid.render = function lazyRender(id, text) {
-      if (!self.settings || !self.settings.enabled) {
-        // 懒加载关闭：走原生渲染
-        return self._originalRender(id, text);
+    const sources = [];
+    let buf = null;
+    for (let i = start; i <= end; i++) {
+      const line = lines[i];
+      if (buf === null) {
+        if (/^\s*```+\s*mermaid\s*$/i.test(line)) buf = [];
+      } else if (/^\s*```+\s*$/.test(line)) {
+        sources.push(buf.join('\n'));
+        buf = null;
+      } else {
+        buf.push(line);
       }
-      // 立即返回占位符 SVG，不做任何耗时解析/布局
-      self._pendingRenders.set(id, { source: text, ts: Date.now() });
-      const ph = '<svg class="mlr-lazy" data-mlr-id="' + id +
-        '" xmlns="http://www.w3.org/2000/svg" style="min-height:60px;width:100%;display:block"></svg>';
-      return Promise.resolve({ svg: ph, bindFunctions: function () {} });
+    }
+    return sources;
+  }
+
+  registerBlock(block) {
+    this._blocks.set(block.id, block);
+    this._blockByEl.set(block.containerEl, block);
+  }
+
+  unregisterBlock(block) {
+    this._blocks.delete(block.id);
+    this._blockByEl.delete(block.containerEl);
+  }
+
+  // ================================================================
+  //  共享 IntersectionObserver（一个实例监听全部占位块）
+  // ================================================================
+  initAutoObserver() {
+    if (typeof IntersectionObserver === 'undefined') return;
+    if (this._autoObserver) {
+      try { this._autoObserver.disconnect(); } catch {}
+      this._autoObserver = null;
+    }
+    this._autoTargets.clear();
+
+    const margin = this._safeRootMargin();
+    const handler = (entries) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        const block = this._autoTargets.get(entry.target);
+        this._autoTargets.delete(entry.target);
+        try { this._autoObserver.unobserve(entry.target); } catch {}
+        if (block && block.state === 'idle') block.render();
+      }
     };
 
-    console.log('[' + PLUGIN_ID + '] window.mermaid.render patched, lazy loading active');
-  }
-
-  // ================================================================
-  //  DOM 监听：捕获占位符 SVG 并替换为懒加载 UI
-  // ================================================================
-  startMutationObserver() {
-    if (typeof document === 'undefined') return;
-    const self = this;
-
-    // 先处理已存在的占位符
-    this.processExistingPlaceholders();
-
-    this._domObserver = new MutationObserver((mutations) => {
-      for (const m of mutations) {
-        for (const node of m.addedNodes) {
-          if (node.nodeType !== 1) continue;
-          // 直接添加的占位符
-          if (node.classList && node.classList.contains('mlr-lazy')) {
-            self.handlePlaceholder(node);
-          }
-          // 子树中的占位符
-          const inner = node.querySelectorAll ? node.querySelectorAll('.mlr-lazy') : [];
-          inner.forEach((el) => self.handlePlaceholder(el));
-        }
-      }
-    });
-
-    this._domObserver.observe(document.body, { childList: true, subtree: true });
-  }
-
-  processExistingPlaceholders() {
-    if (typeof document === 'undefined') return;
-    const els = document.querySelectorAll('.mlr-lazy');
-    els.forEach((el) => this.handlePlaceholder(el));
-  }
-
-  /** 将占位符 SVG 替换为懒加载 UI + IntersectionObserver */
-  handlePlaceholder(svgEl) {
-    const id = svgEl.getAttribute('data-mlr-id');
-    const pending = this._pendingRenders.get(id);
-    if (!pending) {
-      // 没有待渲染数据（可能已清理），直接跳过
-      return;
-    }
-    const source = pending.source;
-
-    // 用 div 占位符替换 svg
-    const placeholder = document.createElement('div');
-    placeholder.className = 'mlr-placeholder';
-    placeholder.setAttribute('data-mlr-id', id);
-
-    const type = detectDiagramType(source);
-    if (this.settings.showType) {
-      const typeEl = document.createElement('div');
-      typeEl.className = 'mlr-type';
-      typeEl.textContent = 'Mermaid \u00b7 ' + type;
-      placeholder.appendChild(typeEl);
-    }
-
-    const btn = document.createElement('button');
-    btn.className = 'mlr-render-btn';
-    btn.textContent = this.settings.trigger === 'click'
-      ? this.t('ph_render')
-      : this.t('ph_auto');
-    btn.addEventListener('click', () => this.doRender(placeholder, id, source));
-    placeholder.appendChild(btn);
-
-    svgEl.parentNode.replaceChild(placeholder, svgEl);
-
-    if (this.settings.trigger === 'auto') {
-      const io = new IntersectionObserver((entries) => {
-        for (const e of entries) {
-          if (e.isIntersecting) {
-            this.doRender(placeholder, id, source);
-            io.disconnect();
-            this._activeIos.delete(io);
-            break;
-          }
-        }
-      }, { rootMargin: this.settings.rootMargin || '200px', threshold: 0 });
-      io.observe(placeholder);
-      this._activeIos.add(io);
-    }
-  }
-
-  /** 实际渲染流程图 */
-  async doRender(container, id, source) {
-    if (container.classList.contains('mlr-rendered')) return;
-    container.classList.add('mlr-rendered', 'mlr-rendering');
-    container.innerHTML = '<div class="mlr-loading">' + this.t('ph_rendering') + '</div>';
-
+    let observer;
     try {
-      const result = await this._originalRender(nextRenderId(), source);
-      const svg = result && result.svg;
-      container.classList.remove('mlr-rendering');
-      container.innerHTML = sanitizeSvg(svg);
-      // 悬停放大入口（点击事件由 document 委托统一打开灯箱）
-      const zoomBtn = document.createElement('button');
-      zoomBtn.className = 'mlr-zoom-btn clickable-icon';
-      zoomBtn.setAttribute('aria-label', this.t('lb_open_tip'));
-      zoomBtn.title = this.t('lb_open_tip');
-      setIcon(zoomBtn, 'maximize');
-      container.appendChild(zoomBtn);
-      // 存储源码供主题切换重渲染
-      container.setAttribute('data-mlr-source', this.encodeSource(source));
-      this._pendingRenders.delete(id);
-    } catch (err) {
-      console.error('[' + PLUGIN_ID + '] render error:', err);
-      container.classList.remove('mlr-rendering');
-      container.classList.add('mlr-error');
-      container.innerHTML = '<div style="cursor:pointer">' + this.t('ph_error') + '</div>';
-      container.querySelector('div').addEventListener('click', () => {
-        container.classList.remove('mlr-rendered', 'mlr-error');
-        this.doRender(container, id, source);
-      });
+      observer = new IntersectionObserver(handler, { rootMargin: margin, threshold: 0 });
+    } catch {
+      observer = new IntersectionObserver(handler, { rootMargin: DEFAULT_ROOT_MARGIN, threshold: 0 });
+    }
+    this._autoObserver = observer;
+
+    for (const block of this._blocks.values()) {
+      block.updateLabel();
+      this.observeBlock(block);
     }
   }
 
-  encodeSource(source) {
-    try { return btoa(unescape(encodeURIComponent(source))); } catch { return ''; }
+  _safeRootMargin() {
+    const v = this.settings && this.settings.rootMargin;
+    return typeof v === 'string' && v.trim() ? v.trim() : DEFAULT_ROOT_MARGIN;
   }
-  decodeSource(b64) {
-    try { return decodeURIComponent(escape(atob(b64))); } catch { return ''; }
+
+  observeBlock(block) {
+    if (!this._autoObserver) return;
+    if (!this.settings.enabled || this.settings.trigger !== 'auto') return;
+    if (block.state !== 'idle') return;
+    const el = block.containerEl;
+    if (this._autoTargets.has(el)) return;
+    this._autoTargets.set(el, block);
+    this._autoObserver.observe(el);
+  }
+
+  unobserveBlock(block) {
+    const el = block.containerEl;
+    this._autoTargets.delete(el);
+    if (this._autoObserver) {
+      try { this._autoObserver.unobserve(el); } catch {}
+    }
+  }
+
+  // ================================================================
+  //  渲染：优先使用 Obsidian 1.15 的 pele 引擎
+  // ================================================================
+  async getMermaid() {
+    if (this._mermaidPromise) return this._mermaidPromise;
+    this._mermaidPromise = (async () => {
+      const w = typeof window !== 'undefined' ? window : globalThis;
+
+      // 1.15 的真实渲染引擎是 pele：render(source, {idPrefix}) 返回 {svg, width, height, links}，
+      // 语法错误时抛出 PeleError。优先用它，避免旧版插件残留的 window.mermaid.render 补丁
+      // （该补丁不抛错、只返回空占位 SVG，会把失败伪装成成功）。
+      if (w.pele && typeof w.pele.render === 'function') {
+        return {
+          render: async (id, source) => w.pele.render(source, { idPrefix: id }),
+        };
+      }
+
+      // 兼容写法：loadMermaid() 在 1.15 会返回内部 shim；但它走 window.mermaid ??= ...，
+      // 若 window.mermaid 已被旧版补丁占用则拿到的仍是补丁，因此仅在没有 pele 时使用。
+      if (typeof obsidianApi.loadMermaid === 'function') {
+        const mermaid = await obsidianApi.loadMermaid();
+        if (mermaid && typeof mermaid.render === 'function') return mermaid;
+      }
+      if (w.mermaid && typeof w.mermaid.render === 'function') return w.mermaid;
+      throw new Error(this.t('ph_engine_missing'));
+    })();
+    try {
+      return await this._mermaidPromise;
+    } catch (err) {
+      this._mermaidPromise = null;
+      throw err;
+    }
+  }
+
+  hasDrawableSvg(svgText) {
+    if (typeof svgText !== 'string' || !svgText.trim()) return false;
+    if (typeof DOMParser === 'undefined') return true;
+    let doc;
+    try { doc = new DOMParser().parseFromString(svgText, 'image/svg+xml'); } catch { return false; }
+    const root = doc && doc.documentElement;
+    if (!root || root.nodeName.toLowerCase() !== 'svg') return false;
+    // 有实际图形才算渲染成功；旧补丁返回的空 <svg> 会被判为失败。
+    return !!root.querySelector('g, path, rect, circle, ellipse, polygon, polyline, line, text, foreignObject');
+  }
+
+  async renderSvg(source) {
+    const mermaid = await this.getMermaid();
+    const result = await mermaid.render(nextRenderId(), source);
+    const svg = typeof result === 'string' ? result : result && result.svg;
+    if (!svg) throw new Error(this.t('ph_engine_missing'));
+    // 引擎未抛错但产出空 SVG（补丁/兼容层常见）时也按失败处理，避免占位块留白。
+    if (!this.hasDrawableSvg(String(svg))) throw new Error('');
+    return svg;
+  }
+
+  // ================================================================
+  //  点击委托：本插件渲染块 + 原生 .mermaid 都能打开灯箱
+  // ================================================================
+  onDocumentClick(ev) {
+    if (!this.settings.enabled) return;
+    const target = ev.target;
+    if (!target || typeof target.closest !== 'function') return;
+
+    if (target.closest('.mlr-lightbox')) return; // 灯箱内部不重复打开
+    if (target.closest('.mlr-zoom-btn')) return; // 由按钮自身处理
+    if (target.closest('a, button')) return; // 图内链接/按钮不劫持
+
+    const box = target.closest('.mlr-rendered, .mermaid');
+    if (!box) return;
+    if (box.classList.contains('mlr-placeholder')) return;
+
+    const svg = box.querySelector('svg');
+    if (svg) this.openLightbox(svg);
   }
 
   // ================================================================
   //  主题切换监听
   // ================================================================
-  registerThemeChangeListener() {
+  registerThemeObserver() {
     if (typeof document === 'undefined' || !document.body) return;
     if (typeof MutationObserver === 'undefined') return;
-    if (this._themeObserver) return;
     const body = document.body;
     if (!body.classList) return;
+
     let lastTheme = body.classList.contains('theme-dark') ? 'dark' : 'light';
     this._themeObserver = new MutationObserver(() => {
       const cur = body.classList.contains('theme-dark') ? 'dark' : 'light';
-      if (cur !== lastTheme) {
-        lastTheme = cur;
-        this.rerenderAllVisible();
-      }
+      if (cur === lastTheme) return;
+      lastTheme = cur;
+      if (!this.settings.rerenderOnThemeChange) return;
+      for (const block of this._blocks.values()) block.rerender();
     });
     this._themeObserver.observe(body, { attributes: true, attributeFilter: ['class'] });
-    this.register(() => {
-      if (this._themeObserver) { this._themeObserver.disconnect(); this._themeObserver = null; }
-    });
-  }
-
-  rerenderAllVisible() {
-    if (typeof document === 'undefined') return;
-    const containers = document.querySelectorAll('.mlr-rendered[data-mlr-source]');
-    containers.forEach((c) => {
-      const b64 = c.getAttribute('data-mlr-source');
-      if (!b64) return;
-      const source = this.decodeSource(b64);
-      if (source) this.doRender(c, c.getAttribute('data-mlr-id') || 'theme', source);
-    });
   }
 
   // ================================================================
   //  命令：渲染全部 / 渲染可见
   // ================================================================
-  renderAllInActiveNote() {
-    if (typeof document === 'undefined') return;
-    const placeholders = document.querySelectorAll('.mlr-placeholder');
-    if (placeholders.length === 0) {
-      new Notice(this.t('notice_no_mermaid'), 2500);
-      return;
-    }
-    let count = 0;
-    placeholders.forEach((p) => {
-      if (!p.classList.contains('mlr-rendered')) {
-        const btn = p.querySelector('.mlr-render-btn');
-        if (btn) { btn.click(); count++; }
-      }
+  getActivePreviewBlocks() {
+    if (typeof document === 'undefined') return [];
+    const activeLeaf = document.querySelector('.workspace-leaf.mod-active');
+    const root = activeLeaf ? activeLeaf.querySelector('.markdown-preview-view') : null;
+    if (!root) return [];
+    const out = [];
+    root.querySelectorAll('.mlr-block').forEach((el) => {
+      const block = this._blockByEl.get(el);
+      if (block) out.push(block);
     });
-    if (count > 0) new Notice(this.t('notice_rendered_all'), 2500);
-    else new Notice(this.t('notice_no_mermaid'), 2500);
+    return out;
+  }
+
+  renderAllInActiveNote() {
+    const blocks = this.getActivePreviewBlocks();
+    let count = 0;
+    for (const block of blocks) {
+      if (block.state === 'idle' || block.state === 'error') {
+        block.render();
+        count++;
+      }
+    }
+    new Notice(count > 0 ? this.t('notice_rendered_all') : this.t('notice_no_mermaid'), 2500);
   }
 
   renderVisibleInActiveNote() {
-    if (typeof document === 'undefined') return;
-    const placeholders = document.querySelectorAll('.mlr-placeholder');
+    const blocks = this.getActivePreviewBlocks();
     const vh = window.innerHeight;
     let count = 0;
-    placeholders.forEach((p) => {
-      const rect = p.getBoundingClientRect();
-      if (rect.bottom >= 0 && rect.top <= vh && !p.classList.contains('mlr-rendered')) {
-        const btn = p.querySelector('.mlr-render-btn');
-        if (btn) { btn.click(); count++; }
+    for (const block of blocks) {
+      if (block.state !== 'idle' && block.state !== 'error') continue;
+      const rect = block.containerEl.getBoundingClientRect();
+      if (rect.bottom >= 0 && rect.top <= vh) {
+        block.render();
+        count++;
       }
-    });
+    }
     if (count === 0) new Notice(this.t('notice_no_mermaid'), 2500);
+  }
+
+  renderAllExisting() {
+    for (const block of this._blocks.values()) {
+      if (block.state === 'idle' || block.state === 'error') block.render(true);
+    }
   }
 
   // ================================================================
   //  大图灯箱：全屏 + 拖动平移 + 滚轮缩放
   // ================================================================
   openLightbox(sourceSvg) {
+    if (!sourceSvg) return;
     this.closeLightbox();
+
     const overlay = document.createElement('div');
     overlay.className = 'mlr-lightbox';
     const stage = overlay.createDiv({ cls: 'mlr-lightbox-stage' });
@@ -482,7 +708,7 @@ class MermaidLazyRender extends Plugin {
 
     const apply = () => {
       content.style.transform = 'translate(' + tx + 'px, ' + ty + 'px) scale(' + scale + ')';
-      pctEl.setText(Math.round(scale * 100) + '%');
+      if (pctEl) pctEl.setText(Math.round(scale * 100) + '%');
     };
     const fit = () => {
       const sw = stage.clientWidth;
@@ -513,8 +739,11 @@ class MermaidLazyRender extends Plugin {
     const close = () => {
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('resize', onResize);
+      svg.remove();
+      stage.empty();
       overlay.remove();
       if (this._lightbox === overlay) this._lightbox = null;
+      if (this._lightboxClose === close) this._lightboxClose = null;
     };
 
     // 工具条
@@ -539,6 +768,7 @@ class MermaidLazyRender extends Plugin {
     window.addEventListener('keydown', onKey);
     window.addEventListener('resize', onResize);
     this._lightbox = overlay;
+    this._lightboxClose = close;
 
     // 滚轮 / 触控板双指：以光标为中心缩放
     stage.addEventListener('wheel', (e) => {
@@ -587,14 +817,17 @@ class MermaidLazyRender extends Plugin {
   }
 
   closeLightbox() {
-    if (this._lightbox) {
+    if (this._lightboxClose) {
+      try { this._lightboxClose(); } catch {}
+      this._lightboxClose = null;
+    } else if (this._lightbox) {
       this._lightbox.remove();
       this._lightbox = null;
     }
   }
 
   async loadSettings() {
-    this.settings = Object.assign({}, DEFAULT_SETTINGS, (await this.loadData()) || {});
+    this.settings = normalizeSettings(await this.loadData());
   }
 
   async saveSettings() {
@@ -613,11 +846,19 @@ class MermaidLazyRenderSettingTab extends PluginSettingTab {
 
   t(key) { return this.plugin.t(key); }
 
+  // 版本号以 manifest.json 为唯一来源，升级时无需改代码
+  getVersion() {
+    const v = this.plugin.manifest && this.plugin.manifest.version;
+    return v ? String(v) : '';
+  }
+
   display() {
     const { containerEl } = this;
     containerEl.empty();
 
-    new Setting(containerEl).setName(this.t('setting_title')).setHeading();
+    const version = this.getVersion();
+    const title = version ? this.t('setting_title') + ' v' + version : this.t('setting_title');
+    new Setting(containerEl).setName(title).setHeading();
     containerEl.createDiv({ cls: 'mlr-hint', text: this.t('setting_header_desc') });
 
     new Setting(containerEl)
@@ -643,6 +884,8 @@ class MermaidLazyRenderSettingTab extends PluginSettingTab {
         t.setValue(this.plugin.settings.enabled).onChange(async (v) => {
           this.plugin.settings.enabled = v;
           await this.plugin.saveSettings();
+          if (!v) this.plugin.renderAllExisting();
+          this.plugin.initAutoObserver();
         }));
 
     new Setting(containerEl)
@@ -655,6 +898,7 @@ class MermaidLazyRenderSettingTab extends PluginSettingTab {
           .onChange(async (v) => {
             this.plugin.settings.trigger = v;
             await this.plugin.saveSettings();
+            this.plugin.initAutoObserver();
           }));
 
     new Setting(containerEl)
@@ -663,8 +907,9 @@ class MermaidLazyRenderSettingTab extends PluginSettingTab {
       .addText((text) =>
         text.setValue(this.plugin.settings.rootMargin)
           .onChange(async (v) => {
-            this.plugin.settings.rootMargin = v || '0px';
+            this.plugin.settings.rootMargin = v || DEFAULT_ROOT_MARGIN;
             await this.plugin.saveSettings();
+            this.plugin.initAutoObserver();
           }));
 
     new Setting(containerEl)
@@ -703,6 +948,7 @@ class MermaidLazyRenderSettingTab extends PluginSettingTab {
           const savedLang = this.plugin.settings.language;
           this.plugin.settings = Object.assign({}, DEFAULT_SETTINGS, { language: savedLang });
           await this.plugin.saveSettings();
+          this.plugin.initAutoObserver();
           this.display();
           new Notice(this.t('notice_reset'), 2000);
         }));
@@ -710,3 +956,5 @@ class MermaidLazyRenderSettingTab extends PluginSettingTab {
 }
 
 module.exports = MermaidLazyRender;
+
+/* nosourcemap */

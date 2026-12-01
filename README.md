@@ -67,7 +67,7 @@ XU Mermaid Lazy Render is an Obsidian plugin that defers rendering of off-screen
 5. **点击已渲染的流程图**可全屏查看：鼠标拖动平移，滚轮/双指缩放，双击切换「适应屏幕 / 原始尺寸」，`Esc` 或点击空白处关闭。
 
 > [!NOTE]
-> Obsidian 1.13+ 中 Mermaid 默认关闭，需先在 设置 → 编辑器 中开启 Mermaid，否则占位符会提示「Mermaid 未启用」。
+> 本插件需要 **Obsidian 1.15 或更高版本**（1.15 起内置 Mermaid 渲染引擎由 mermaid.js 换成 pele）。
 
 ### Usage
 
@@ -96,11 +96,28 @@ XU Mermaid Lazy Render is an Obsidian plugin that defers rendering of off-screen
 
 ## 技术说明
 
-- 通过 `registerMarkdownCodeBlockProcessor('mermaid', ...)` 接管 Obsidian 内置 Mermaid 渲染器（与 Beauty Diagram / Beautiful Mermaid Renderer 同一机制）。
-- 每个流程图用 `MarkdownRenderChild` 管理生命周期，文档关闭时自动断开 `IntersectionObserver`、取消渲染，无内存泄漏。
-- 渲染使用 Obsidian 自带的 `window.mermaid.render()`，输出与原生一致；渲染前对 SVG 做消毒（移除 `on*` 事件属性、`<script>`/`<iframe>`、`javascript:` URL）。
-- 主题切换通过 `MutationObserver` 监听 `body.class` 的 `theme-light`/`theme-dark` 变化，重渲染已显示的图。
-- 不使用 Node/Electron API，支持桌面端与移动端（`isDesktopOnly: false`）。
+> 本版本为 **1.2.1**，最低要求 **Obsidian 1.15.0**。
+
+### 为什么 1.2.0 必须改实现
+
+Obsidian 1.15 把内置 Mermaid 渲染器从 mermaid.js 换成了新的 `pele` 引擎：原生渲染改走 `pele.mount(container, source)`，`window.mermaid.render` 只剩下兼容 shim，正常渲染不再调用它。旧版插件（1.1.0）靠替换 `window.mermaid.render` 来拦截渲染，因此在 1.15 下完全失效——占位符不再出现、点击也没有反应。1.2.0 改为在阅读视图的标记处理阶段接管。
+
+### 实现方式
+
+- **阅读视图接管**：注册 `registerMarkdownPostProcessor`，`sortOrder` 取负值（-100），抢在 Obsidian 内置 Mermaid 处理器之前把 `code.language-mermaid` 换成占位块，并移除 `language-mermaid` class，让内置处理器找不到它。1.15 的 Mermaid recycler 会先于 post processor 把代码块换成缓存中已渲染的 `.mermaid`，插件同时兼容这种节点，并从 section 原文按顺序配对源码。
+- **真正渲染**：通过 1.15 的 `pele.render(source, {idPrefix})`（或 `loadMermaid()` 返回的 shim）取得 SVG 并注入容器；渲染完成后容器同时带有 `.mlr-rendered` 与 `.mermaid`，灯箱与原生样式均可用。渲染失败（语法错误、引擎缺失或空 SVG）时在占位块内显示本地化错误提示与引擎错误详情，不会留白。
+- **懒加载**：所有占位块共用一个 `IntersectionObserver`（O(1) 监听），滚动到 `rootMargin` 范围内自动渲染；也可在设置中改为点击占位块渲染。
+- **生命周期**：每个流程图用 `MarkdownRenderChild` 管理；笔记关闭、切换或视图销毁时自动断开观察、取消渲染，无 observer 泄漏。插件卸载时断开所有 `IntersectionObserver` / `MutationObserver`、移除事件监听并清空待处理状态，重载不会残留旧实例。
+- **幂等**：同一代码块只接管一次；重复的标记处理不会生成两份占位块。
+- **点击看大图**：文档级点击委托同时匹配本插件渲染的 `.mlr-rendered` 和原生 `.mermaid`；图内链接、按钮不劫持。灯箱支持拖动平移、滚轮缩放、双击切换「适应屏幕 / 原始尺寸」，`Esc`、点击遮罩或关闭按钮均可退出，关闭时释放 DOM 引用。
+- **主题切换**：`MutationObserver` 监听 `body.class` 的 `theme-light`/`theme-dark` 变化，按设置重渲染已显示的图。
+- **安全**：SVG 注入前做消毒（移除 `on*` 事件属性、`<script>`/`<iframe>`、`javascript:` URL）。
+- **零侵入**：不修改笔记内容，关闭插件即恢复原生渲染；不使用 Node/Electron API，支持桌面端与移动端（`isDesktopOnly: false`）。
+
+## 已知限制
+
+- **实时预览（Live Preview / 编辑视图）不参与懒加载**：1.15 下 `registerMarkdownCodeBlockProcessor` 对 Mermaid 不再生效，插件不硬改实时预览，保持 Obsidian 原生渲染。实时预览中的流程图仍可点击打开灯箱。
+- **1.15 的 pele 解析器比旧 mermaid.js 更严格**：例如节点标签内包含英文双引号（`A[文字<br/>"引号"]`）会解析失败，这与 1.15 原生渲染结果一致；插件会显示错误提示而不是留白。
 - 与其他修改 Mermaid 的插件（如 Mermaid Next、Beauty Diagram）可能冲突，建议二选一。
 
 ## 致谢 / Credits

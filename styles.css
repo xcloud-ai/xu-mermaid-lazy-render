@@ -21,6 +21,12 @@
   background: var(--background-secondary-alt);
 }
 
+/* 块容器 */
+.mlr-block {
+  display: block;
+  margin: 0.5em 0;
+}
+
 /* 图表类型标签 */
 .mlr-type {
   font-size: 12px;
@@ -90,6 +96,30 @@
 .mlr-rendered svg {
   max-width: 100%;
   height: auto;
+}
+
+/* 渲染完成后同一容器同时是占位块壳与 .mermaid，去掉占位装饰 */
+.mlr-placeholder.mlr-rendered {
+  border: none;
+  padding: 0;
+  background: transparent;
+  display: block;
+  min-height: 0;
+  cursor: zoom-in;
+}
+
+/* 错误提示 */
+.mlr-error-msg {
+  font-weight: 500;
+}
+
+.mlr-error-detail {
+  margin-top: 4px;
+  font-family: var(--font-monospace);
+  font-size: 11px;
+  opacity: 0.72;
+  word-break: break-word;
+  user-select: text;
 }
 
 /* 设置面板提示文本 */
